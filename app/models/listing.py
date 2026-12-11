@@ -2,7 +2,7 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import JSON, DateTime, Enum, ForeignKey, Index, Integer, String, Uuid
+from sqlalchemy import JSON, DateTime, Enum, ForeignKey, Index, Integer, String, Uuid, text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.schema import UniqueConstraint
@@ -26,6 +26,19 @@ class Listing(UUIDPkMixin, TimestampMixin, Base):
     __table_args__ = (
         UniqueConstraint("source_id", "external_id", name="uq_listings_source_external_id"),
         Index("ix_listings_equipment", "equipment", postgresql_using="gin"),
+        # Backs MarketRepository.get_active_listings_for_segment (market recompute cron, every
+        # minute): without it each segment recompute was a full scan of listings. Partial on
+        # active rows; mileage last since it's the only range condition.
+        Index(
+            "ix_listings_active_segment",
+            "source_id",
+            "production_year",
+            "fuel_type",
+            "transmission",
+            "body_type",
+            "mileage_km",
+            postgresql_where=text("status = 'ACTIVE'"),
+        ),
     )
 
     source_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("sources.id"), nullable=False)
