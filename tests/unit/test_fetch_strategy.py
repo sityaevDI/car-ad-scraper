@@ -323,3 +323,71 @@ async def test_playwright_fetcher_is_not_implemented():
 
     with pytest.raises(NotImplementedError):
         await fetcher.fetch("https://example.com")
+
+
+def _proxy_auth_error() -> requests.exceptions.ProxyError:
+    return requests.exceptions.ProxyError(
+        "Unable to connect to proxy: Tunnel connection failed: 407 Proxy Authentication Required"
+    )
+
+
+async def test_proxy_http_fetcher_keeps_block_outcome_when_proxy_cannot_connect(monkeypatch):
+    proxy_provider = FakeProxyProvider()
+    fetcher = ProxyHttpFetcher(source="polovniautomobili", proxy_provider=proxy_provider)
+
+    def fake_get(url, timeout, headers, proxies=None):
+        if proxies is None:
+            return _response(403, "<title>Just a moment...</title>")
+        raise _proxy_auth_error()
+
+    monkeypatch.setattr(fetcher.session, "get", fake_get)
+
+    result = await fetcher.fetch("https://example.com")
+
+    # The direct block is the real answer, so the caller can stop the crawl via
+    # FetchBlockedError instead of treating it as a one-page network blip.
+    assert result.outcome == FetchOutcome.CHALLENGE
+    assert len(proxy_provider.failures) == 1
+
+
+async def test_proxy_http_fetcher_stops_using_proxy_after_auth_failure(monkeypatch):
+    proxy_provider = FakeProxyProvider()
+    fetcher = ProxyHttpFetcher(source="polovniautomobili", proxy_provider=proxy_provider)
+    seen_proxies = []
+
+    def fake_get(url, timeout, headers, proxies=None):
+        seen_proxies.append(proxies)
+        if proxies is None:
+            return _response(403, "blocked")
+        raise _proxy_auth_error()
+
+    monkeypatch.setattr(fetcher.session, "get", fake_get)
+
+    first = await fetcher.fetch("https://example.com/1")
+    second = await fetcher.fetch("https://example.com/2")
+    third = await fetcher.fetch("https://example.com/3", force_proxy=True)
+
+    assert first.outcome == FetchOutcome.FORBIDDEN
+    assert second.outcome == FetchOutcome.FORBIDDEN
+    assert third.outcome == FetchOutcome.FORBIDDEN
+    # Only the first fetch tried the proxy; after the refused login every request goes direct.
+    assert [p is not None for p in seen_proxies] == [False, True, False, False]
+
+
+async def test_proxy_http_fetcher_keeps_proxy_after_ordinary_network_error(monkeypatch):
+    proxy_provider = FakeProxyProvider()
+    fetcher = ProxyHttpFetcher(source="polovniautomobili", proxy_provider=proxy_provider)
+    seen_proxies = []
+
+    def fake_get(url, timeout, headers, proxies=None):
+        seen_proxies.append(proxies)
+        if proxies is None:
+            return _response(403, "blocked")
+        raise requests.ConnectionError("Connection reset by peer")
+
+    monkeypatch.setattr(fetcher.session, "get", fake_get)
+
+    await fetcher.fetch("https://example.com/1")
+    await fetcher.fetch("https://example.com/2")
+
+    assert [p is not None for p in seen_proxies] == [False, True, False, True]

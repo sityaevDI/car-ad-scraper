@@ -687,3 +687,28 @@ async def test_fetch_listing_records_and_raises_parser_error_on_malformed_page(m
         await adapter.fetch_listing(SourceListingRef(external_id="1", url="https://example.com/listing/1"))
 
     assert outcomes == [FetchOutcome.SUCCESS, FetchOutcome.PARSER_ERROR]
+
+
+async def test_iter_search_pages_stops_after_too_many_consecutive_skipped_pages(monkeypatch):
+    """Regression test for the 2026-12-18 incident: every search page failed (direct blocked,
+    proxy refusing the login) and the crawl skipped 750 pages one by one over 18 minutes. A long
+    enough run of consecutive skips must end the crawl instead.
+    """
+    from app.search.query import SearchQuery
+
+    outcomes: list[FetchOutcome] = []
+    adapter = PolovniAutomobiliSource(proxy_provider=FakeProxyProvider(), outcome_sink=outcomes.append, max_pages=500)
+    adapter.max_consecutive_skipped_pages = 3
+    fetched_pages: list[str] = []
+
+    async def fake_fetch(url: str, *, force_proxy: bool = False) -> str:
+        fetched_pages.append(url)
+        raise RuntimeError(f"Fetch failed for {url}: network_error (ProxyError)")
+
+    monkeypatch.setattr(adapter, "_fetch", fake_fetch)
+
+    with pytest.raises(ParserError, match="3 search pages in a row failed"):
+        [item async for item in adapter.search_with_data(SearchQuery())]
+
+    assert outcomes == [FetchOutcome.PAGE_SKIPPED] * 3
+    assert len(fetched_pages) == 6

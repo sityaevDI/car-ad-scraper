@@ -1,10 +1,12 @@
 """Residential proxy fallback — see docs/adr/05_ANTI_BOT_PROXY.md §2-4.
 
 Deliberately a stub: no cooldown, no health-state-machine (that's the anti-bot state machine,
-a separate later issue). `IPRoyalProxyProvider` just rotates its session suffix on failure so a
+a separate later issue). `IPRoyalProxyProvider` just moves to a new sticky session on failure so a
 blocked source at least gets a different exit IP on the next attempt.
 """
 
+import secrets
+import string
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Protocol
@@ -12,12 +14,18 @@ from typing import Protocol
 from app.config import get_settings
 from app.scraping.fetch_outcome import FetchOutcome
 
-_MAX_ROTATION = 5
+# IPRoyal's sticky-session syntax: session parameters are appended to the *password*, never the
+# username — `<password>_session-<8 alphanumeric chars>_lifetime-<duration>` (see
+# https://docs.iproyal.com/proxies/residential/proxy/rotation). Anything appended to the username
+# makes IPRoyal reject the login outright with `407 Proxy Authentication Required`.
+_SESSION_ID_LENGTH = 8
+_SESSION_ALPHABET = string.ascii_lowercase + string.digits
+_SESSION_LIFETIME = "10m"
 
 
 @dataclass
 class ProxyEndpoint:
-    url: str  # e.g. "http://user_session-2:pass@geo.iproyal.com:12321"
+    url: str  # e.g. "http://user:pass_session-ab12cd34_lifetime-10m@geo.iproyal.com:12321"
 
 
 @dataclass
@@ -56,12 +64,17 @@ class NullProxyProvider:
 
 
 class IPRoyalProxyProvider:
-    """Single sticky residential proxy endpoint that rotates its session suffix after a failure.
+    """Single residential proxy endpoint that moves to a fresh sticky session after a failure.
 
-    The exact IPRoyal session-suffix syntax (`_session-N`) is a best guess pending verification
-    against real IPRoyal credentials — see the manual verification step in the implementation
-    plan. If wrong, every request just keeps the same exit IP (degrades to no rotation, not a
-    crash).
+    With no session parameters IPRoyal picks an exit IP per request. After a failed proxied fetch
+    the provider switches to a new random sticky session (a different exit IP that is then kept
+    for `_SESSION_LIFETIME`), and a success goes back to the plain credentials. The session
+    parameters go in the password, as IPRoyal requires — the username is always sent unchanged.
+
+    An earlier version put `_session-N` on the username. IPRoyal answered every such request with
+    407, and since only a proxied success reset the rotation, one failure left the long-lived
+    provider rejecting every later proxied request until the worker restarted (production,
+    2026-12-16 to 2026-12-18).
     """
 
     def __init__(self, host: str, port: int, username: str, password: str):
@@ -69,22 +82,26 @@ class IPRoyalProxyProvider:
         self._port = port
         self._username = username
         self._password = password
-        self._rotation = 0
+        self._session_id: str | None = None
 
-    def _build_username(self) -> str:
-        if self._rotation == 0:
-            return self._username
-        return f"{self._username}_session-{self._rotation}"
+    @staticmethod
+    def _new_session_id() -> str:
+        return "".join(secrets.choice(_SESSION_ALPHABET) for _ in range(_SESSION_ID_LENGTH))
+
+    def _build_password(self) -> str:
+        if self._session_id is None:
+            return self._password
+        return f"{self._password}_session-{self._session_id}_lifetime-{_SESSION_LIFETIME}"
 
     async def acquire(self, source: str) -> ProxyEndpoint | None:
-        url = f"http://{self._build_username()}:{self._password}@{self._host}:{self._port}"
+        url = f"http://{self._username}:{self._build_password()}@{self._host}:{self._port}"
         return ProxyEndpoint(url=url)
 
     async def report_success(self, proxy: ProxyEndpoint, metrics: FetchMetrics) -> None:
-        self._rotation = 0
+        self._session_id = None
 
     async def report_failure(self, proxy: ProxyEndpoint, error: FetchError) -> None:
-        self._rotation = min(self._rotation + 1, _MAX_ROTATION)
+        self._session_id = self._new_session_id()
 
 
 @lru_cache

@@ -203,6 +203,12 @@ class PolovniAutomobiliSource:
     # calls probe_page_count below) to do that automatically for a query that needs it.
     max_crawlable_pages = 750
 
+    # A few unusable pages in a crawl are one-off blips worth skipping past; this many in a row
+    # means the source (or our way of reaching it) is down for every page, and grinding on would
+    # just repeat the same failure for every remaining page (production 2026-12-18: 750 pages
+    # skipped one by one over 18 minutes). Past this, the crawl stops like a blocked one.
+    max_consecutive_skipped_pages = 20
+
     def __init__(
         self,
         timeout: int = 15,
@@ -401,6 +407,7 @@ class PolovniAutomobiliSource:
         # trusted as the loop bound; a later page disagreeing is logged instead of obeyed.
         page = 1
         total_page_count: int | None = None
+        consecutive_skipped = 0
         while page <= self.max_pages:
             if page > self.max_crawlable_pages:
                 # Past this, the site just re-serves page 1's own listings under the requested
@@ -429,10 +436,17 @@ class PolovniAutomobiliSource:
                 # a plain success (200, parseable-looking body), just not one we could use.
                 result = await self._fetch_search_page(url, page, force_proxy=True)
             if result is None:
-                logger.warning("polovniautomobili: page %d skipped after two failed parse attempts (%s)", page, url)
+                logger.warning("polovniautomobili: page %d skipped after two failed attempts (%s)", page, url)
                 self._record(FetchOutcome.PAGE_SKIPPED)
+                consecutive_skipped += 1
+                if consecutive_skipped >= self.max_consecutive_skipped_pages:
+                    raise ParserError(
+                        f"{consecutive_skipped} search pages in a row failed (last: page {page}, {url}) "
+                        "— stopping the crawl instead of skipping every remaining page"
+                    )
                 page += 1
                 continue
+            consecutive_skipped = 0
             listings, page_count = result
             if total_page_count is None:
                 total_page_count = page_count
