@@ -2,6 +2,7 @@
 Pure functions, no I/O — the caller (service.py) supplies the raw price list.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 
@@ -14,7 +15,7 @@ class RawEstimate:
     price_high: int | None
 
 
-def _quantile(sorted_values: list[int], q: float) -> float:
+def _quantile(sorted_values: Sequence[float], q: float) -> float:
     """Linear-interpolation quantile (same method as numpy's default `linear` interpolation) — no
     numpy dependency for what's a handful of values per segment. `sorted_values` must be sorted
     and non-empty.
@@ -28,7 +29,7 @@ def _quantile(sorted_values: list[int], q: float) -> float:
     return sorted_values[lower] + (sorted_values[upper] - sorted_values[lower]) * fraction
 
 
-def weighted_quantile(pairs: list[tuple[float, float]], q: float) -> float:
+def weighted_quantile(pairs: Sequence[tuple[float, float]], q: float) -> float:
     """Quantile of (value, weight) pairs, `pairs` sorted by value and non-empty, all weights > 0.
     Equal weights use `_quantile` itself, so an all-active sample gives exactly the numbers it
     gave before weights existed. Unequal weights place each value at the midpoint of its
