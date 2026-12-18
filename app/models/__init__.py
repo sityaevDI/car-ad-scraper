@@ -7,6 +7,7 @@ from app.models.market import (
     MarketConfig,
     MarketDirtySegment,
     MarketEquipmentWeight,
+    MarketPriceModel,
     MarketPriceSnapshot,
 )
 from app.models.notification import Notification, NotificationType
@@ -41,6 +42,7 @@ __all__ = [
     "SubscriptionPlan",
     "UserSubscription",
     "MarketPriceSnapshot",
+    "MarketPriceModel",
     "MarketDirtySegment",
     "MarketConfig",
     "MarketEquipmentWeight",

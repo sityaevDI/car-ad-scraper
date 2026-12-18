@@ -89,6 +89,15 @@ class Settings(BaseSettings):
     # Cap on the summed equipment adjustment (see app/market/pricing.py) so one listing's option
     # list can't push its equipment-adjusted reference price absurdly far from the segment estimate.
     market_max_equipment_adjustment_pct: float = 15.0
+    # Recently removed listings count as comparables too (their last asking price), both for a
+    # segment estimate and for the per-model price model (app/market/price_model.py) — with only
+    # active listings ~80% of segments hold a single car. Window by last_seen_at, which is the
+    # closest estimate of when a listing left the source (see app/market/removal_stats.py).
+    market_removed_comparables_days: int = 90
+    # A removed listing's price is its last *asking* price, not a sale price — it counts for less.
+    market_removed_comparable_weight: float = 0.5
+    # Fewest data points (active + recently removed) before a make/model gets a price model.
+    market_model_min_sample_size: int = 30
 
 
 @lru_cache

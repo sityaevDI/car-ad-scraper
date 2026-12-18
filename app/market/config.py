@@ -27,6 +27,9 @@ async def get_market_config(session: AsyncSession) -> MarketConfig:
             confidence_high_min_sample=settings.market_confidence_high_min_sample,
             confidence_high_dispersion_ratio=settings.market_confidence_high_dispersion_ratio,
             max_equipment_adjustment_pct=settings.market_max_equipment_adjustment_pct,
+            removed_comparables_days=settings.market_removed_comparables_days,
+            removed_comparable_weight=settings.market_removed_comparable_weight,
+            model_min_sample_size=settings.market_model_min_sample_size,
         )
         session.add(row)
         await session.flush()

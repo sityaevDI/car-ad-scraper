@@ -26,9 +26,10 @@ class Listing(UUIDPkMixin, TimestampMixin, Base):
     __table_args__ = (
         UniqueConstraint("source_id", "external_id", name="uq_listings_source_external_id"),
         Index("ix_listings_equipment", "equipment", postgresql_using="gin"),
-        # Backs MarketRepository.get_active_listings_for_segment (market recompute cron, every
-        # minute): without it each segment recompute was a full scan of listings. Partial on
-        # active rows; mileage last since it's the only range condition.
+        # Back MarketRepository.get_comparables_for_segment (market recompute cron, every
+        # minute): without them each segment recompute was a full scan of listings. One partial
+        # index per status the recompute reads; mileage last since it's the only range condition
+        # (last_seen_at on removed rows is checked on the few rows the index returns).
         Index(
             "ix_listings_active_segment",
             "source_id",
@@ -39,6 +40,16 @@ class Listing(UUIDPkMixin, TimestampMixin, Base):
             "mileage_km",
             postgresql_where=text("status = 'ACTIVE'"),
         ),
+        Index(
+            "ix_listings_removed_segment",
+            "source_id",
+            "production_year",
+            "fuel_type",
+            "transmission",
+            "body_type",
+            "mileage_km",
+            postgresql_where=text("status = 'REMOVED'"),
+        ),
     )
 
     source_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("sources.id"), nullable=False)
@@ -48,9 +59,7 @@ class Listing(UUIDPkMixin, TimestampMixin, Base):
 
     make: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     model: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
-    generation_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("generations.id"), nullable=True
-    )
+    generation_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("generations.id"), nullable=True)
 
     production_year: Mapped[int] = mapped_column(Integer, nullable=False)
     mileage_km: Mapped[int] = mapped_column(Integer, nullable=False)

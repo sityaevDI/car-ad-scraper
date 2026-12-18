@@ -5,14 +5,21 @@ rather than a segmentation key in app/market/segment.py.
 """
 
 from dataclasses import dataclass
-
-from app.models.market import MarketPriceSnapshot
+from typing import Protocol
 
 _LABEL_SIGNIFICANTLY_BELOW = "significantly_below"
 _LABEL_BELOW = "below"
 _LABEL_MARKET = "market"
 _LABEL_ABOVE = "above"
 _LABEL_SIGNIFICANTLY_ABOVE = "significantly_above"
+
+
+class HasEstimatedPrice(Protocol):
+    """A segment snapshot (app/models/market.py::MarketPriceSnapshot) or a price-model estimate
+    (app/market/service.py::ResolvedEstimate) — scoring only needs the reference price."""
+
+    @property
+    def estimated_price(self) -> int | None: ...
 
 
 @dataclass
@@ -45,14 +52,14 @@ def _label(deviation_pct: float, *, market_band_pct: float, significant_band_pct
 def score_listing(
     listing_price: int,
     equipment: list[str],
-    snapshot: MarketPriceSnapshot,
+    snapshot: HasEstimatedPrice,
     weights: dict[str, float],
     *,
     max_equipment_adjustment_pct: float,
     deviation_market_band_pct: float,
     deviation_significant_band_pct: float,
 ) -> PriceScore:
-    """`snapshot.estimated_price` must not be None — callers only reach here once a segment has a
+    """`snapshot.estimated_price` must not be None — callers only reach here once there is a
     usable estimate (see service.py, which returns None instead of calling this for INSUFFICIENT
     confidence).
     """
