@@ -27,6 +27,7 @@ from app.scraping.proxy import get_proxy_provider
 from app.scraping.rate_limit import get_scrape_rate_limit
 from app.scraping.scheduler import (
     recompute_dirty_market_segments,
+    refit_market_price_models,
     run_due_saved_search_scrapes,
     run_due_scheduled_scrapes,
 )
@@ -211,6 +212,9 @@ class WorkerSettings:
         cron(recompute_dirty_market_segments, second=0),
         # Also at startup so a fresh deploy doesn't show an empty stats page until the next slot.
         cron(run_refresh_removal_stats, hour={3, 15}, minute=10, second=0, run_at_startup=True),
+        # Once a day, away from the 03/09/15/21:15 full scrapes; at startup too so a fresh deploy
+        # has curves straight away instead of waiting for the next slot.
+        cron(refit_market_price_models, hour=5, minute=30, second=0, run_at_startup=True),
     ]
     on_startup = _on_startup
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)

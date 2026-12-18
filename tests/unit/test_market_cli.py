@@ -34,3 +34,14 @@ async def test_backfill_marks_every_active_listing_dirty_across_batches(session,
     out = capsys.readouterr().out
     assert "Marked 5/5 active listings' segments dirty." in out
     assert "Computed 1 market snapshots." in out
+
+
+async def test_fit_models_prints_the_number_of_fitted_curves(session, capsys):
+    from app.market.cli import _fit_models
+
+    await seed_source(session)
+    await session.commit()
+
+    await _fit_models(session)
+
+    assert "Fitted 0 make/model price curves." in capsys.readouterr().out

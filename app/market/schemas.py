@@ -46,6 +46,9 @@ class MarketConfigOut(BaseModel):
     confidence_high_min_sample: int
     confidence_high_dispersion_ratio: float
     max_equipment_adjustment_pct: float
+    removed_comparables_days: int
+    removed_comparable_weight: float
+    model_min_sample_size: int
 
 
 class MarketConfigUpdate(BaseModel):
@@ -58,3 +61,7 @@ class MarketConfigUpdate(BaseModel):
     confidence_high_min_sample: int | None = Field(default=None, ge=1)
     confidence_high_dispersion_ratio: float | None = Field(default=None, ge=0)
     max_equipment_adjustment_pct: float | None = Field(default=None, ge=0)
+    # 0 turns removed comparables off.
+    removed_comparables_days: int | None = Field(default=None, ge=0)
+    removed_comparable_weight: float | None = Field(default=None, ge=0, le=1)
+    model_min_sample_size: int | None = Field(default=None, ge=5)

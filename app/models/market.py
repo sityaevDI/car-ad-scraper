@@ -2,7 +2,7 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Enum, Float, Index, Integer, String, Uuid
+from sqlalchemy import JSON, DateTime, Enum, Float, Index, Integer, String, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -99,6 +99,9 @@ class MarketConfig(TimestampMixin, Base):
     confidence_high_min_sample: Mapped[int] = mapped_column(Integer, nullable=False)
     confidence_high_dispersion_ratio: Mapped[float] = mapped_column(Float, nullable=False)
     max_equipment_adjustment_pct: Mapped[float] = mapped_column(Float, nullable=False)
+    removed_comparables_days: Mapped[int] = mapped_column(Integer, nullable=False, default=90)
+    removed_comparable_weight: Mapped[float] = mapped_column(Float, nullable=False, default=0.5)
+    model_min_sample_size: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
 
 
 class MarketEquipmentWeight(TimestampMixin, Base):
@@ -113,3 +116,27 @@ class MarketEquipmentWeight(TimestampMixin, Base):
 
     equipment_slug: Mapped[str] = mapped_column(String(64), primary_key=True)
     adjustment_pct: Mapped[float] = mapped_column(Float, nullable=False)
+
+
+class MarketPriceModel(UUIDPkMixin, Base):
+    """Per make/model price curve — the fallback estimate when a listing's exact segment is too
+    small (see app/market/price_model.py for the fit, app/market/service.py for the lookup order).
+    One row per (source, make, model), rewritten wholesale by the daily refit
+    (app/scraping/scheduler.py::refit_market_price_models) — unlike MarketPriceSnapshot this is
+    not append-only, since only the current curve is ever read.
+
+    `params` holds the fitted coefficients and categorical levels (PriceModelParams.to_json());
+    the year/mileage ranges are the fitted data's own, and an estimate is only given inside them.
+    """
+
+    __tablename__ = "market_price_models"
+    __table_args__ = (UniqueConstraint("source_id", "make", "model", name="uq_market_price_models_source_make_model"),)
+
+    source_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    make: Mapped[str] = mapped_column(String(64), nullable=False)
+    model: Mapped[str] = mapped_column(String(128), nullable=False)
+    computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    algorithm_version: Mapped[str] = mapped_column(String(16), nullable=False)
+    sample_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    fitted_sample_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    params: Mapped[dict] = mapped_column(JSON, nullable=False)

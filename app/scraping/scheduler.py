@@ -94,3 +94,13 @@ async def recompute_dirty_market_segments(ctx: dict[str, Any]) -> None:
     async with session_factory() as session:
         await MarketPriceService(session).recompute_due(_MARKET_RECOMPUTE_BATCH_SIZE)
         await session.commit()
+
+
+async def refit_market_price_models(ctx: dict[str, Any]) -> None:
+    """Daily refit of the per make/model price curves (app/market/price_model.py) — the fallback
+    estimate for listings whose exact segment has too few comparables. fit_price_models commits
+    itself, one commit for the whole table.
+    """
+    session_factory = ctx["session_factory"]
+    async with session_factory() as session:
+        await MarketPriceService(session).fit_price_models()

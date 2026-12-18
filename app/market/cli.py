@@ -7,8 +7,13 @@ their segments start out with no snapshot ("оценивается") until backf
 after retuning app/market/config.py-backed thresholds (market_configs) when you don't want to wait
 for the next scrape to see fresh numbers.
 
+`fit-models` refits the per make/model price curves (app/market/price_model.py) right away
+instead of waiting for the daily cron — e.g. after changing removed_comparables_days or
+model_min_sample_size.
+
 Usage:
     python -m app.market.cli backfill
+    python -m app.market.cli fit-models
 """
 
 import argparse
@@ -81,17 +86,26 @@ async def _backfill(session: AsyncSession) -> None:
     print(f"Computed {total} market snapshots.")
 
 
-async def _main() -> None:
+async def _fit_models(session: AsyncSession) -> None:
+    fitted = await MarketPriceService(session).fit_price_models()
+    print(f"Fitted {fitted} make/model price curves.")
+
+
+async def _main(command: str) -> None:
     async for session in get_session():
-        await _backfill(session)
+        if command == "fit-models":
+            await _fit_models(session)
+        else:
+            await _backfill(session)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("backfill", help="Mark every active listing's segment dirty and recompute immediately")
-    parser.parse_args()
-    asyncio.run(_main())
+    subparsers.add_parser("fit-models", help="Refit the per make/model price curves now")
+    args = parser.parse_args()
+    asyncio.run(_main(args.command))
 
 
 if __name__ == "__main__":
