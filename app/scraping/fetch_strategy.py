@@ -6,6 +6,7 @@ directly. `HttpFetcher` and `ProxyHttpFetcher` share the same low-level request 
 """
 
 import asyncio
+import logging
 import random
 import time
 from collections.abc import Callable
@@ -23,6 +24,12 @@ from app.scraping.fetch_outcome import (
 )
 from app.scraping.proxy import FetchError, FetchMetrics, ProxyEndpoint, ProxyProvider
 from scraping.utilities import default_request_headers
+
+logger = logging.getLogger(__name__)
+
+# requests surfaces a refused proxy login as a ProxyError whose message carries the CONNECT
+# tunnel's status line ("Tunnel connection failed: 407 Proxy Authentication Required").
+_PROXY_AUTH_FAILURE_MARKERS = ("407", "proxy authentication required")
 
 
 @dataclass
@@ -170,6 +177,10 @@ class ProxyHttpFetcher:
         self._pacer = _RequestPacer(delay, jitter)
         self.network_error_retry_delay = network_error_retry_delay
         self.jitter = jitter
+        # Set once the proxy rejects our login. Retrying the same credentials can't change the
+        # answer, so the rest of this fetcher's job runs direct-only instead of doubling every
+        # request with a proxied attempt that is certain to fail.
+        self._proxy_auth_failed = False
 
     def _record(self, outcome: FetchOutcome) -> None:
         if self._outcome_sink is not None:
@@ -178,11 +189,32 @@ class ProxyHttpFetcher:
     async def _direct(self, url: str) -> tuple[FetchOutcome, requests.Response | None, str | None]:
         return await _run_http_request(self.session, url, self.timeout, None)
 
+    async def _acquire_proxy(self) -> ProxyEndpoint | None:
+        if self._proxy_auth_failed:
+            return None
+        return await self.proxy_provider.acquire(self.source)
+
+    def _note_proxy_auth_failure(self, outcome: FetchOutcome, detail: str | None) -> None:
+        if outcome != FetchOutcome.NETWORK_ERROR or not detail:
+            return
+        lowered = detail.lower()
+        if not any(marker in lowered for marker in _PROXY_AUTH_FAILURE_MARKERS):
+            return
+        if not self._proxy_auth_failed:
+            logger.error(
+                "%s: the proxy rejected our credentials (%s) — check PROXY_USERNAME/PROXY_PASSWORD; "
+                "continuing this job without the proxy",
+                self.source,
+                detail,
+            )
+        self._proxy_auth_failed = True
+
     async def _via_proxy(self, url: str, proxy: ProxyEndpoint) -> FetchResult:
         proxy_outcome, proxy_response, proxy_detail = await _run_http_request(
             self.session, url, self.timeout, proxy.url
         )
         self._record(proxy_outcome)
+        self._note_proxy_auth_failure(proxy_outcome, proxy_detail)
         if proxy_outcome == FetchOutcome.SUCCESS:
             assert proxy_response is not None
             await self.proxy_provider.report_success(proxy, FetchMetrics(status_code=proxy_response.status_code))
@@ -200,7 +232,7 @@ class ProxyHttpFetcher:
         await self._pacer.wait()
 
         if force_proxy:
-            proxy = await self.proxy_provider.acquire(self.source)
+            proxy = await self._acquire_proxy()
             if proxy is not None:
                 return await self._via_proxy(url, proxy)
 
@@ -215,11 +247,19 @@ class ProxyHttpFetcher:
         if outcome not in self._PROXY_ELIGIBLE:
             return _to_result(outcome, response, detail)
 
-        proxy = await self.proxy_provider.acquire(self.source)
+        proxy = await self._acquire_proxy()
         if proxy is None:
             return _to_result(outcome, response, detail)
 
-        return await self._via_proxy(url, proxy)
+        proxy_result = await self._via_proxy(url, proxy)
+        if outcome in BLOCK_LIKE and proxy_result.outcome != FetchOutcome.SUCCESS and proxy_result.outcome not in BLOCK_LIKE:
+            # The source blocked us directly and the proxy couldn't even reach it (refused login,
+            # dead tunnel, timeout). The block is still the real answer: returning it lets the
+            # caller raise FetchBlockedError and stop the crawl, instead of treating each page as
+            # a one-off network failure and grinding through every remaining page (production
+            # 2026-12-18: 750 pages skipped one by one over 18 minutes).
+            return _to_result(outcome, response, detail)
+        return proxy_result
 
 
 class PlaywrightFetcher:
