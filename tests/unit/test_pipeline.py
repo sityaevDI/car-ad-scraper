@@ -543,3 +543,99 @@ async def test_run_scrape_marks_segment_dirty_for_removed_listing(session, monke
     assert stats.listings_removed == 1
     dirty = (await session.execute(select(MarketDirtySegment))).scalars().all()
     assert len(dirty) == 1
+
+
+
+class _SizedStubAdapter(StubAdapter):
+    """A StubAdapter that also reports the source's own total (probe_result_count) and how many
+    results it was served — the pair run_scrape compares before marking anything removed.
+    """
+
+    expected_total: int | None = None
+    probe_raises: bool = False
+
+    def __init__(self, max_pages=5, proxy_provider=None, outcome_sink=None, **kwargs):
+        super().__init__(max_pages=max_pages, proxy_provider=proxy_provider, outcome_sink=outcome_sink, **kwargs)
+        self.results_served = 0
+
+    async def probe_result_count(self, query: SearchQuery) -> int | None:
+        if self.probe_raises:
+            raise ParserError("page 1 unparseable")
+        return self.expected_total
+
+    async def search_with_data(self, query: SearchQuery) -> AsyncIterator[SourceListing]:
+        async for listing in super().search_with_data(query):
+            self.results_served += 1
+            yield listing
+
+
+def _make_sized_stub_adapter(external_ids, expected_total, probe_raises=False):
+    return type(
+        "_ConfiguredSizedStubAdapter",
+        (_SizedStubAdapter,),
+        {"external_ids": external_ids, "expected_total": expected_total, "probe_raises": probe_raises},
+    )
+
+
+async def _seed_active(session, monkeypatch, external_ids):
+    monkeypatch.setitem(registry.SOURCE_REGISTRY, "stub_source", _make_stub_adapter(external_ids))
+    await run_scrape(session, source_code="stub_source", query=SearchQuery())
+
+
+async def _statuses(session):
+    rows = (await session.execute(select(Listing))).scalars().all()
+    return {listing.external_id: listing.status for listing in rows}
+
+
+async def test_mark_removed_is_skipped_when_the_crawl_saw_far_fewer_results_than_the_source_has(
+    session, monkeypatch
+):
+    """Production through 2026-12-25: the site silently capped every search at 300 pages, so a full
+    refresh saw ~7,500 of ~74,850 listings with no error at all — and marked the other ~90% removed
+    every 6 hours. A crawl served under _MIN_REMOVAL_COVERAGE of the source's own total must not.
+    """
+    await _seed_active(session, monkeypatch, [str(i) for i in range(10)])
+
+    adapter_cls = _make_sized_stub_adapter(["0", "1"], expected_total=10)
+    monkeypatch.setitem(registry.SOURCE_REGISTRY, "stub_source", adapter_cls)
+    stats = await run_scrape(session, source_code="stub_source", query=SearchQuery(), mark_removed=True)
+
+    assert stats.listings_removed == 0
+    assert stats.blocked is True
+    assert "served 2 of the 10" in stats.error_detail
+    assert set((await _statuses(session)).values()) == {ListingStatus.ACTIVE}
+
+
+async def test_mark_removed_runs_when_the_crawl_covered_the_source(session, monkeypatch):
+    await _seed_active(session, monkeypatch, [str(i) for i in range(10)])
+
+    seen = [str(i) for i in range(9)]  # 9 of the 10 the source reports: exactly the 90% floor
+    monkeypatch.setitem(registry.SOURCE_REGISTRY, "stub_source", _make_sized_stub_adapter(seen, expected_total=10))
+    stats = await run_scrape(session, source_code="stub_source", query=SearchQuery(), mark_removed=True)
+
+    assert stats.blocked is False
+    assert stats.listings_removed == 1
+    assert (await _statuses(session))["9"] == ListingStatus.REMOVED
+
+
+async def test_mark_removed_is_skipped_when_the_source_total_cant_be_read(session, monkeypatch):
+    await _seed_active(session, monkeypatch, ["1", "2"])
+
+    monkeypatch.setitem(
+        registry.SOURCE_REGISTRY, "stub_source", _make_sized_stub_adapter(["1"], expected_total=None, probe_raises=True)
+    )
+    stats = await run_scrape(session, source_code="stub_source", query=SearchQuery(), mark_removed=True)
+
+    assert stats.listings_removed == 0
+    assert stats.blocked is True
+    assert (await _statuses(session))["2"] == ListingStatus.ACTIVE
+
+
+async def test_max_detail_fetches_caps_enrichment_of_new_listings(session, monkeypatch):
+    adapter_cls = _make_stub_adapter_with_equipment(["1", "2", "3", "4"])
+    monkeypatch.setitem(registry.SOURCE_REGISTRY, "stub_source", adapter_cls)
+
+    stats = await run_scrape(session, source_code="stub_source", query=SearchQuery(), max_detail_fetches=2)
+
+    assert stats.listings_created == 4  # every new listing is still saved
+    assert adapter_cls.fetch_listing_calls == ["1", "2"]  # only the first two got a detail fetch

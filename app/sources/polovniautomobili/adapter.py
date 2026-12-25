@@ -201,7 +201,19 @@ class PolovniAutomobiliSource:
     # proxy/IP blocking. A query with more results than this needs splitting into narrower
     # sub-queries first — see app/scraping/query_partitioning.py, which reads this attribute (and
     # calls probe_page_count below) to do that automatically for a query that needs it.
-    max_crawlable_pages = 750
+    #
+    # Lowered 750 -> 300 after production 2026-12-18: page 1 of the unfiltered FULL_SOURCE_REFRESH
+    # reported pageCount=300, while the site lists ~74,850 cars in total (2026-12-25, "od ukupno
+    # 74853" — ~2,995 real pages at 25 per page). The site
+    # now caps the pageCount it reports at 300 too, so a full refresh read 300 pages (7,500
+    # listings, ~10% of the source) and query_partitioning never split it: 300 sat under the old
+    # 675-page threshold (90% of 750). probe_page_count below no longer trusts that capped number
+    # either — it derives the real page count from searchResults.totalItems.
+    max_crawlable_pages = 300
+
+    # Results per search page — matches tests/fixtures/polovniautomobili/search_page_01.html
+    # (totalItems 3560 -> pageCount 143). Used to turn totalItems into a real page count.
+    results_per_page = 25
 
     # A few unusable pages in a crawl are one-off blips worth skipping past; this many in a row
     # means the source (or our way of reaching it) is down for every page, and grinding on would
@@ -233,6 +245,11 @@ class PolovniAutomobiliSource:
         self.timeout = timeout
         self.max_pages = max_pages
         self.newest_first = newest_first
+        # Search results the site served across every page crawled by this adapter instance,
+        # counted before parse_search_page drops incomplete/"price on request" entries — compared
+        # against the source's own totalItems by pipeline.run_scrape before it marks anything
+        # removed (see probe_result_count).
+        self.results_served = 0
         self._outcome_sink = outcome_sink
         if fetcher is not None:
             self.fetcher = fetcher
@@ -346,6 +363,16 @@ class PolovniAutomobiliSource:
         ]
         return listings, search_results["pageCount"]
 
+    @staticmethod
+    def read_search_totals(html: str) -> tuple[int | None, int]:
+        """(searchResults.totalItems, number of raw results on this page) — the site's own count of
+        every listing the query matches, which unlike pageCount isn't capped (see
+        max_crawlable_pages). totalItems is None when the page doesn't carry it.
+        """
+        search_results = _extract_next_data(html)["props"]["pageProps"]["searchResults"]
+        total_items = search_results.get("totalItems")
+        return (int(total_items) if total_items is not None else None), len(search_results.get("results") or [])
+
     def parse_listing(self, html: str) -> SourceListing:
         data = _extract_next_data(html)
         page_props = data["props"]["pageProps"]
@@ -368,7 +395,7 @@ class PolovniAutomobiliSource:
 
     async def _fetch_search_page(
         self, url: str, page: int, *, force_proxy: bool = False
-    ) -> tuple[list[SourceListing], int] | None:
+    ) -> tuple[list[SourceListing], int, int | None, int] | None:
         """One fetch+parse attempt for a search page. Returns None (rather than raising) on a
         parse failure or a page-level fetch failure, so `_iter_search_pages` can retry or skip the
         page instead of aborting the whole crawl. FetchBlockedError still propagates normally —
@@ -389,10 +416,18 @@ class PolovniAutomobiliSource:
             logger.warning("polovniautomobili: page %d fetch failed (%s): %s", page, url, exc)
             return None
         try:
-            return self._guard_parse(self.parse_search_page, html)
+            listings, page_count = self._guard_parse(self.parse_search_page, html)
         except ParserError as exc:
             logger.warning("polovniautomobili: page %d failed to parse (%s): %s", page, url, exc)
             return None
+        # Best effort: the listings above are what the crawl needs; totals only feed
+        # probe_page_count/probe_result_count and the removal coverage check, which fall back to
+        # pageCount / skip removal when they're missing.
+        try:
+            total_items, raw_count = self.read_search_totals(html)
+        except (ValueError, KeyError, TypeError):
+            total_items, raw_count = None, len(listings)
+        return listings, page_count, total_items, raw_count
 
     async def _iter_search_pages(self, query: SearchQuery) -> AsyncIterator[SourceListing]:
         # `page_count` is anchored to whatever page 1 reports and held fixed for the rest of the
@@ -447,7 +482,8 @@ class PolovniAutomobiliSource:
                 page += 1
                 continue
             consecutive_skipped = 0
-            listings, page_count = result
+            listings, page_count, _total_items, raw_count = result
+            self.results_served += raw_count
             if total_page_count is None:
                 total_page_count = page_count
             elif page_count != total_page_count:
@@ -465,10 +501,9 @@ class PolovniAutomobiliSource:
                 break
             page += 1
 
-    async def probe_page_count(self, query: SearchQuery) -> int:
-        """Total page count for `query` without crawling it — one page-1 fetch (retried once via
-        proxy on a parse failure, same as _iter_search_pages above). Used by
-        app/scraping/query_partitioning.py to size a bracket before committing to crawling it.
+    async def _probe_first_page(self, query: SearchQuery) -> tuple[int, int | None]:
+        """(reported pageCount, totalItems) of `query`'s page 1 — one fetch, retried once via proxy
+        on a parse failure, same as _iter_search_pages above.
         """
         url = self.build_search_url(query, page=1)
         result = await self._fetch_search_page(url, page=1)
@@ -476,8 +511,29 @@ class PolovniAutomobiliSource:
             result = await self._fetch_search_page(url, page=1, force_proxy=True)
         if result is None:
             raise ParserError(f"could not determine page count for {url}")
-        _listings, page_count = result
-        return page_count
+        _listings, page_count, total_items, _raw_count = result
+        return page_count, total_items
+
+    async def probe_page_count(self, query: SearchQuery) -> int:
+        """Real page count for `query` without crawling it. Used by
+        app/scraping/query_partitioning.py to size a bracket before committing to crawling it.
+
+        Derived from totalItems when the page carries it, not just pageCount: the site caps the
+        pageCount it reports at max_crawlable_pages (see there), so a query with ~3,000 real pages
+        reports 300 and would look like it fits in one crawl.
+        """
+        page_count, total_items = await self._probe_first_page(query)
+        if total_items is None:
+            return page_count
+        return max(page_count, -(-total_items // self.results_per_page))
+
+    async def probe_result_count(self, query: SearchQuery) -> int | None:
+        """The site's own count of listings matching `query` (totalItems), or None if page 1
+        doesn't carry it. pipeline.run_scrape reads this before a FULL_SOURCE_REFRESH so it can
+        refuse to mark listings removed after a crawl that saw far fewer than the site has.
+        """
+        _page_count, total_items = await self._probe_first_page(query)
+        return total_items
 
     async def search(self, query: SearchQuery) -> AsyncIterator[SourceListingRef]:
         async for listing in self._iter_search_pages(query):

@@ -348,11 +348,20 @@ async def test_run_scrape_job_crawls_newest_first_except_for_full_source_refresh
         for job_type in (ScrapeJobType.SEARCH, ScrapeJobType.SAVED_SEARCH_REFRESH, ScrapeJobType.FULL_SOURCE_REFRESH)
     }
     seen: list[bool] = []
+    detail_caps: list[int | None] = []
 
     async def fake_run_scrape(
-        session, source_code, query, max_pages=5, proxy_provider=None, mark_removed=False, newest_first=False
+        session,
+        source_code,
+        query,
+        max_pages=5,
+        proxy_provider=None,
+        mark_removed=False,
+        newest_first=False,
+        max_detail_fetches=None,
     ):
         seen.append(newest_first)
+        detail_caps.append(max_detail_fetches)
         return ScrapeStats()
 
     monkeypatch.setattr(worker_module, "run_scrape", fake_run_scrape)
@@ -362,6 +371,8 @@ async def test_run_scrape_job_crawls_newest_first_except_for_full_source_refresh
         await worker_module.run_scrape_job(ctx, str(job_id))
 
     assert seen == [True, True, False]
+    # Only a full refresh caps its detail fetches (see run_scrape's max_detail_fetches).
+    assert detail_caps == [None, None, worker_module._FULL_REFRESH_MAX_DETAIL_FETCHES]
 
 
 def test_estimate_job_timeout_seconds_scales_with_max_pages():
