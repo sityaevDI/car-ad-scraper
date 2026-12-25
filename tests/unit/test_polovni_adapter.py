@@ -712,3 +712,79 @@ async def test_iter_search_pages_stops_after_too_many_consecutive_skipped_pages(
 
     assert outcomes == [FetchOutcome.PAGE_SKIPPED] * 3
     assert len(fetched_pages) == 6
+
+
+def _search_html(results: list[dict], page_count: int, total_items: int | None) -> str:
+    import json
+
+    search_results: dict = {"results": results, "pageCount": page_count}
+    if total_items is not None:
+        search_results["totalItems"] = total_items
+    return (
+        '<html><body><script id="__NEXT_DATA__">'
+        + json.dumps({"props": {"pageProps": {"searchResults": search_results}}})
+        + "</script></body></html>"
+    )
+
+
+_GOOD_RESULT = {
+    "id": 1, "title": "Skoda Octavia", "brand": "Škoda", "model": "Octavia", "year": 2019,
+    "mileage": 100_000, "price": 10_000,
+}
+
+
+async def test_probe_page_count_uses_total_items_when_the_site_caps_page_count(monkeypatch):
+    """Production 2026-12-18: the unfiltered search's page 1 reported pageCount=300 for a source
+    with ~74,850 listings — the site caps the pageCount it reports, so probing must derive the
+    real count from totalItems or query_partitioning never splits the full refresh.
+    """
+    from app.search.query import SearchQuery
+
+    adapter = PolovniAutomobiliSource(proxy_provider=FakeProxyProvider())
+
+    async def fake_fetch(url: str, *, force_proxy: bool = False) -> str:
+        return _search_html([_GOOD_RESULT], page_count=300, total_items=74_853)
+
+    monkeypatch.setattr(adapter, "_fetch", fake_fetch)
+
+    assert await adapter.probe_page_count(SearchQuery()) == 2995  # ceil(74853 / 25)
+    assert await adapter.probe_result_count(SearchQuery()) == 74_853
+
+
+async def test_probe_page_count_falls_back_to_page_count_without_total_items(monkeypatch):
+    from app.search.query import SearchQuery
+
+    adapter = PolovniAutomobiliSource(proxy_provider=FakeProxyProvider())
+
+    async def fake_fetch(url: str, *, force_proxy: bool = False) -> str:
+        return _search_html([_GOOD_RESULT], page_count=12, total_items=None)
+
+    monkeypatch.setattr(adapter, "_fetch", fake_fetch)
+
+    assert await adapter.probe_page_count(SearchQuery()) == 12
+    assert await adapter.probe_result_count(SearchQuery()) is None
+
+
+async def test_results_served_counts_raw_results_including_dropped_entries(monkeypatch):
+    """results_served feeds run_scrape's removal coverage check against totalItems, which counts
+    every ad — so it must count entries parse_search_page drops too, or a source with many
+    incomplete ads would never pass the check.
+    """
+    from app.search.query import SearchQuery
+
+    adapter = PolovniAutomobiliSource(proxy_provider=FakeProxyProvider(), max_pages=5)
+    missing_model = {k: v for k, v in _GOOD_RESULT.items() if k != "model"} | {"id": 2}
+
+    async def fake_fetch(url: str, *, force_proxy: bool = False) -> str:
+        return _search_html([_GOOD_RESULT, missing_model], page_count=2, total_items=4)
+
+    monkeypatch.setattr(adapter, "_fetch", fake_fetch)
+
+    results = [item async for item in adapter.search_with_data(SearchQuery())]
+
+    assert len(results) == 2  # one usable listing per page, two pages
+    assert adapter.results_served == 4
+
+
+def test_max_crawlable_pages_matches_the_sites_current_cap():
+    assert PolovniAutomobiliSource.max_crawlable_pages == 300

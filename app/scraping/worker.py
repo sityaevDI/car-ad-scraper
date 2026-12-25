@@ -54,6 +54,12 @@ _ARQ_HARD_TIMEOUT_SECONDS = 24 * 60 * 60
 _ASSUMED_LISTINGS_PER_PAGE = 25
 _MIN_JOB_TIMEOUT_SECONDS = 300.0
 
+# Detail-page fetches a single FULL_SOURCE_REFRESH may spend on brand-new listings (see run_scrape's
+# max_detail_fetches). A steady-state 6-hourly refresh finds well under this many new listings;
+# the first run after the 300-page cap fix finds tens of thousands, and those beyond the cap are
+# left for `python -m app.scraping.backfill` instead of stretching that run by a day.
+_FULL_REFRESH_MAX_DETAIL_FETCHES = 1000
+
 # A job that loses the one-RUNNING-per-source race waits and retries instead of failing: several
 # saved searches / schedules for one source routinely come due in the same cron tick, and only the
 # first would ever run otherwise. It gives up after _MAX_QUEUE_WAIT (e.g. a multi-hour full refresh
@@ -136,6 +142,13 @@ async def run_scrape_job(ctx: dict[str, Any], job_id: str) -> None:
                     # Everything but a full refresh is a bounded crawl of the top of a result
                     # list — it has to read the newest pages (see run_scrape's docstring).
                     newest_first=job.job_type != ScrapeJobType.FULL_SOURCE_REFRESH,
+                    # See run_scrape's docstring: a full refresh can find tens of thousands of new
+                    # listings at once, and each would otherwise cost one more request.
+                    max_detail_fetches=(
+                        _FULL_REFRESH_MAX_DETAIL_FETCHES
+                        if job.job_type == ScrapeJobType.FULL_SOURCE_REFRESH
+                        else None
+                    ),
                 ),
                 timeout=timeout_seconds,
             )

@@ -45,6 +45,15 @@ _COMMIT_BATCH_SIZE = 50
 _MEMORY_RELEASE_BATCH_SIZE = 500
 assert _MEMORY_RELEASE_BATCH_SIZE % _COMMIT_BATCH_SIZE == 0
 
+# A FULL_SOURCE_REFRESH only marks listings removed when it was served at least this share of the
+# results the source itself says the whole query has (an adapter's probe_result_count). Before this
+# check, a crawl the source silently cut short — production through 2026-12-25: the site started
+# capping every search at 300 pages, so each 6-hourly refresh read ~7,500 of ~74,850 listings
+# without any skipped page or error — marked every listing it didn't reach as REMOVED, roughly 90%
+# of the source, every run. Not 1.0: listings come and go between page 1 and the last page of an
+# hour-long crawl, and the stable renew_date_asc order still lets a few slip between pages.
+_MIN_REMOVAL_COVERAGE = 0.9
+
 
 @dataclass
 class ScrapeStats:
@@ -124,6 +133,7 @@ async def run_scrape(
     proxy_provider: ProxyProvider | None = None,
     mark_removed: bool = False,
     newest_first: bool = False,
+    max_detail_fetches: int | None = None,
 ) -> ScrapeStats:
     """`mark_removed` transitions listings absent from this crawl to REMOVED (see
     ListingRepository.mark_missing_as_removed) — only safe when `query` covers the whole source,
@@ -137,6 +147,12 @@ async def run_scrape(
     since last time, not the stalest pages); wrong for a full one, which wants the stable order
     PolovniAutomobiliSource.build_search_url explains. Passed to the adapter only when set, so an
     adapter that doesn't take it is unaffected.
+
+    `max_detail_fetches` caps how many brand-new listings get the extra detail-page fetch
+    (_enrich_with_detail) in this run; None means every one does. A FULL_SOURCE_REFRESH that finds
+    tens of thousands of new listings at once (the first run after the 300-page cap fix) would
+    otherwise spend a day on detail fetches alone. Listings past the cap keep their detail-only
+    fields empty until `python -m app.scraping.backfill` fills them.
     """
     counter = OutcomeCounter()
     rate_limit = await get_scrape_rate_limit(session)
@@ -171,9 +187,20 @@ async def run_scrape(
     # A no-op ([query]) for a source that hasn't hit this problem (see query_partitioning.py's
     # module docstring) — only bothers probing/splitting once max_pages would actually risk paging
     # past the source's known crawl depth.
+    # Read before the crawl, not after: it's the source's own size for the very query this crawl
+    # is about to cover, and the crawl itself is what can go wrong (see _MIN_REMOVAL_COVERAGE).
+    expected_results: int | None = None
+    probe_result_count = getattr(adapter, "probe_result_count", None) if mark_removed else None
+    if probe_result_count is not None:
+        try:
+            expected_results = await probe_result_count(query)
+        except (FetchBlockedError, ParserError, RuntimeError):
+            expected_results = None
+
     partitions = await partition_query(adapter, query, max_pages)
 
     stats = ScrapeStats()
+    detail_fetches = 0
     try:
         for sub_query in partitions:
             async for source_listing in _search_listings(adapter, sub_query):
@@ -183,7 +210,9 @@ async def run_scrape(
                 if is_new:
                     stats.listings_created += 1
                     stats.new_listing_ids.append(listing.id)
-                    await _enrich_with_detail(adapter, repository, listing)
+                    if max_detail_fetches is None or detail_fetches < max_detail_fetches:
+                        detail_fetches += 1
+                        await _enrich_with_detail(adapter, repository, listing)
                 elif changed:
                     # Only a genuine price/mileage/title change counts as "updated" — a listing
                     # merely re-encountered this crawl with identical data (e.g. the same ad
@@ -228,6 +257,21 @@ async def run_scrape(
         # A skipped page means this run isn't a complete picture of the source even though the
         # crawl otherwise ran to completion — same reasoning as the abort-mid-crawl case above.
         stats.blocked = True
+
+    if mark_removed and not stats.blocked and probe_result_count is not None:
+        # An adapter that can report the source's size must prove this crawl saw (nearly) all of
+        # it before anything gets marked removed — see _MIN_REMOVAL_COVERAGE for the incident.
+        served = getattr(adapter, "results_served", None)
+        served = served if served is not None else stats.listings_seen
+        if expected_results is None:
+            stats.blocked = True
+            stats.error_detail = "couldn't read the source's total listing count — not marking anything removed"
+        elif served < expected_results * _MIN_REMOVAL_COVERAGE:
+            stats.blocked = True
+            stats.error_detail = (
+                f"crawl was served {served} of the {expected_results} listings the source reports "
+                f"(under {_MIN_REMOVAL_COVERAGE:.0%}) — not marking anything removed"
+            )
 
     if mark_removed and not stats.blocked and stats.listings_seen > 0:
         removed_listings = await repository.mark_missing_as_removed(source_id, stats.seen_external_ids)
