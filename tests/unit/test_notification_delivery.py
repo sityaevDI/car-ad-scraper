@@ -104,6 +104,25 @@ def test_render_new_match_omits_updated_line_when_nothing_updated():
     assert "Обновлено" not in body
 
 
+def test_render_listing_removed_shows_title_and_last_price():
+    listing_id = uuid.UUID("22222222-2222-2222-2222-222222222222")
+    notification = Notification(
+        type=NotificationType.LISTING_REMOVED,
+        listing_id=listing_id,
+        payload={"listing_title": "Skoda Octavia", "last_price": 9_500, "currency": "EUR"},
+    )
+    subject, body = render_notification(notification)
+    assert "Skoda Octavia" in subject
+    assert "Последняя цена: 9500 EUR" in body
+    assert str(listing_id) in body
+
+
+def test_render_listing_removed_without_price_omits_price_line():
+    notification = Notification(type=NotificationType.LISTING_REMOVED, payload={"listing_title": "Skoda Octavia"})
+    _, body = render_notification(notification)
+    assert "Последняя цена" not in body
+
+
 def test_render_price_drop_shows_before_and_after():
     notification = Notification(
         type=NotificationType.PRICE_DROP,

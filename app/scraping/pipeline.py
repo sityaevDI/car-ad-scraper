@@ -75,6 +75,9 @@ class ScrapeStats:
     new_listing_ids: list[uuid.UUID] = field(default_factory=list)
     updated_listing_ids: list[uuid.UUID] = field(default_factory=list)
     price_drops: list[tuple[uuid.UUID, int, int]] = field(default_factory=list)  # (listing_id, previous, current)
+    # Listings this run marked REMOVED (FULL_SOURCE_REFRESH only) — drives LISTING_REMOVED for
+    # their followers (app/notifications/matching.py, issue #22).
+    removed_listing_ids: list[uuid.UUID] = field(default_factory=list)
 
 
 async def get_or_create_source(session: AsyncSession, code: str, name: str, domain: str, country: str) -> Source:
@@ -276,6 +279,7 @@ async def run_scrape(
     if mark_removed and not stats.blocked and stats.listings_seen > 0:
         removed_listings = await repository.mark_missing_as_removed(source_id, stats.seen_external_ids)
         stats.listings_removed = len(removed_listings)
+        stats.removed_listing_ids = [listing.id for listing in removed_listings]
         for listing in removed_listings:
             await market_repo.mark_dirty(
                 segment_criteria_for_listing(listing, mileage_bucket_km=mileage_bucket_km)

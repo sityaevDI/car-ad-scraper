@@ -89,7 +89,12 @@ def render_notification(notification: Notification) -> tuple[str, str]:
     if notification.type == NotificationType.LISTING_REMOVED:
         title = payload.get("listing_title", "Объявление")
         subject = f"Объявление снято с публикации: {title}"
-        body = f"{title}\n{url}"
+        lines = [title]
+        last_price = payload.get("last_price")
+        if last_price is not None:
+            lines.append(f"Последняя цена: {last_price} {payload.get('currency', '')}".rstrip())
+        lines.append(url)
+        body = "\n".join(lines)
         return subject, body
 
     subject = "Изменение на рынке"
