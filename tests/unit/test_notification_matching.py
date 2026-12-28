@@ -100,6 +100,72 @@ async def test_price_drop_without_followers_creates_nothing(session_factory):
         assert notifications == []
 
 
+async def test_listing_removed_notifies_followers_of_removed_listing(session_factory):
+    """Issue #22: a followed listing that a full refresh marks REMOVED tells each follower once."""
+    async with session_factory() as session:
+        _, listing_id = await _seed_source_and_listing(session, status=ListingStatus.REMOVED, price=9_500)
+        follower_ids = [uuid.uuid4(), uuid.uuid4()]
+        for follower_id in follower_ids:
+            session.add(Follow(user_id=follower_id, listing_id=listing_id))
+        job = ScrapeJob(
+            source_id=uuid.uuid4(), job_type=ScrapeJobType.FULL_SOURCE_REFRESH, status=ScrapeJobStatus.RUNNING
+        )
+        session.add(job)
+        await session.commit()
+
+        stats = ScrapeStats(removed_listing_ids=[listing_id])
+        await generate_notifications_for_job(session, job, stats)
+        await session.commit()
+
+        notifications = (await session.execute(select(Notification))).scalars().all()
+        assert sorted(n.user_id for n in notifications) == sorted(follower_ids)
+        assert {n.type for n in notifications} == {NotificationType.LISTING_REMOVED}
+        assert {n.listing_id for n in notifications} == {listing_id}
+        assert notifications[0].payload == {"listing_title": "Skoda Octavia", "last_price": 9_500, "currency": "EUR"}
+
+
+async def test_listing_removed_ignores_listings_nobody_follows(session_factory):
+    async with session_factory() as session:
+        _, followed_id = await _seed_source_and_listing(session, status=ListingStatus.REMOVED)
+        source_id = (await session.get(Listing, followed_id)).source_id
+        _, unfollowed_id = await _seed_source_and_listing(
+            session, source_id=source_id, external_id="2", status=ListingStatus.REMOVED
+        )
+        follower_id = uuid.uuid4()
+        session.add(Follow(user_id=follower_id, listing_id=followed_id))
+        job = ScrapeJob(
+            source_id=uuid.uuid4(), job_type=ScrapeJobType.FULL_SOURCE_REFRESH, status=ScrapeJobStatus.RUNNING
+        )
+        session.add(job)
+        await session.commit()
+
+        stats = ScrapeStats(removed_listing_ids=[followed_id, unfollowed_id])
+        await generate_notifications_for_job(session, job, stats)
+        await session.commit()
+
+        notifications = (await session.execute(select(Notification))).scalars().all()
+        assert [(n.user_id, n.listing_id) for n in notifications] == [(follower_id, followed_id)]
+
+
+async def test_listing_removed_respects_the_cooldown(session_factory):
+    """Removed, relisted and removed again within a day: the follower hears about it once."""
+    async with session_factory() as session:
+        _, listing_id = await _seed_source_and_listing(session, status=ListingStatus.REMOVED)
+        session.add(Follow(user_id=uuid.uuid4(), listing_id=listing_id))
+        job = ScrapeJob(
+            source_id=uuid.uuid4(), job_type=ScrapeJobType.FULL_SOURCE_REFRESH, status=ScrapeJobStatus.RUNNING
+        )
+        session.add(job)
+        await session.commit()
+
+        for _ in range(2):
+            await generate_notifications_for_job(session, job, ScrapeStats(removed_listing_ids=[listing_id]))
+            await session.commit()
+
+        notifications = (await session.execute(select(Notification))).scalars().all()
+        assert len(notifications) == 1
+
+
 async def test_new_match_notifies_owner_of_matching_saved_search(session_factory):
     async with session_factory() as session:
         source_id, listing_id = await _seed_source_and_listing(session)

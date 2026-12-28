@@ -1,7 +1,7 @@
 """Turns one scrape run's per-listing results (app/scraping/pipeline.py::ScrapeStats) into
 Notification rows — the "alert strictly after we've scraped new data" step called from
 app/scraping/worker.py::run_scrape_job once a job finishes. See issues #21 (PRICE_DROP via
-Follow) and #26 (NEW_MATCH via SavedSearch).
+Follow), #26 (NEW_MATCH via SavedSearch) and #22 (LISTING_REMOVED via Follow).
 """
 
 import uuid
@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.listings.repository import FollowRepository
+from app.models.follow import Follow
 from app.models.listing import Listing
 from app.models.notification import NotificationType
 from app.models.saved_search import SavedSearch
@@ -42,6 +43,7 @@ async def generate_notifications_for_job(
 ) -> None:
     service = NotificationService(session, enqueue_email=enqueue_email)
     await _notify_price_drops(session, service, stats)
+    await _notify_removed_follows(session, service, stats)
     await _notify_new_matches(session, service, job, stats)
 
 
@@ -64,6 +66,40 @@ async def _notify_price_drops(session: AsyncSession, service: NotificationServic
                     "currency": listing.currency,
                 },
                 listing_id=listing_id,
+            )
+
+
+async def _notify_removed_follows(session: AsyncSession, service: NotificationService, stats: ScrapeStats) -> None:
+    """One LISTING_REMOVED per (follower, removed listing). Only a FULL_SOURCE_REFRESH removes
+    listings, and only once it has seen (nearly) the whole source (pipeline.run_scrape's
+    _MIN_REMOVAL_COVERAGE), so a cut-short crawl can't fire these for listings it merely missed.
+
+    Looked up by follows in chunks rather than once per removed listing: a normal full refresh
+    removes hundreds of listings and only a handful of them are followed by anyone.
+    """
+    if not stats.removed_listing_ids:
+        return
+    followers_by_listing: dict[uuid.UUID, list[uuid.UUID]] = {}
+    for start in range(0, len(stats.removed_listing_ids), _ID_FILTER_CHUNK_SIZE):
+        chunk = stats.removed_listing_ids[start : start + _ID_FILTER_CHUNK_SIZE]
+        result = await session.execute(select(Follow.listing_id, Follow.user_id).where(Follow.listing_id.in_(chunk)))
+        for listing_id, user_id in result.all():
+            followers_by_listing.setdefault(listing_id, []).append(user_id)
+    if not followers_by_listing:
+        return
+
+    result = await session.execute(select(Listing).where(Listing.id.in_(list(followers_by_listing))))
+    for listing in result.scalars().all():
+        for user_id in followers_by_listing[listing.id]:
+            await service.notify(
+                user_id,
+                NotificationType.LISTING_REMOVED,
+                {
+                    "listing_title": listing.title,
+                    "last_price": listing.price,
+                    "currency": listing.currency,
+                },
+                listing_id=listing.id,
             )
 
 

@@ -616,6 +616,8 @@ async def test_mark_removed_runs_when_the_crawl_covered_the_source(session, monk
     assert stats.blocked is False
     assert stats.listings_removed == 1
     assert (await _statuses(session))["9"] == ListingStatus.REMOVED
+    removed = (await session.execute(select(Listing).where(Listing.external_id == "9"))).scalar_one()
+    assert stats.removed_listing_ids == [removed.id]  # feeds LISTING_REMOVED (issue #22)
 
 
 async def test_mark_removed_is_skipped_when_the_source_total_cant_be_read(session, monkeypatch):
