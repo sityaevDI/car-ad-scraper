@@ -82,6 +82,10 @@ class Listing(UUIDPkMixin, TimestampMixin, Base):
     # doesn't carry `drive` at all (only sometimes, buried in a premium listing's
     # `featuredInfo.drive` display string) — see app/scraping/pipeline.py's `_enrich_with_detail`.
     drive_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # When the ad was published on the source — detail page only, same one-time backfill as
+    # drive_type above (app/scraping/detail_only_fields.py). Null for listings not yet enriched;
+    # ListingOut.days_on_source falls back to first_seen_at then.
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     engine_volume_cc: Mapped[int | None] = mapped_column(Integer, nullable=True)
     power_hp: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Unlike interior_material/air_condition, the search-results page carries this reliably (every

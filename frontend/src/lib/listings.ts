@@ -28,6 +28,12 @@ export interface ListingOut {
   status: ListingStatus
   first_seen_at: string
   last_seen_at: string
+  // Publish date on the source; null until the listing's detail page has been read.
+  published_at: string | null
+  // published_at ?? first_seen_at, computed by the API (issue #34).
+  on_source_since: string
+  // Whole days from on_source_since to last_seen_at — time visible on the source, not time to sale.
+  days_on_source: number
   last_checked_at: string
   is_following: boolean
   price_score: PriceScoreOut | null

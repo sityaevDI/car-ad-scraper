@@ -72,4 +72,11 @@ DETAIL_ONLY_FIELDS: dict[str, DetailOnlyField] = {
         get=lambda detail: detail.drive_type,
         set=lambda repo, listing, value: repo.set_drive_type(listing, value),
     ),
+    "published_at": DetailOnlyField(
+        name="published_at",
+        missing=Listing.published_at.is_(None),
+        is_missing=lambda listing: listing.published_at is None,
+        get=lambda detail: detail.published_at,
+        set=lambda repo, listing, value: repo.set_published_at(listing, value),
+    ),
 }

@@ -6,6 +6,7 @@ know about Postgres, users or billing — it only turns a SearchQuery into refs/
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Protocol
 
 from app.search.query import SearchQuery
@@ -49,6 +50,10 @@ class SourceListing:
     seller_type: str | None = None
     image_url: str | None = None
     equipment: list[str] = field(default_factory=list)
+    # When the ad was first published on the source (detail page only) — see
+    # app/scraping/detail_only_fields.py. Unlike Listing.first_seen_at, this doesn't depend on
+    # when this app's crawler first reached the ad.
+    published_at: datetime | None = None
     raw: dict[str, Any] = field(default_factory=dict)
 
 

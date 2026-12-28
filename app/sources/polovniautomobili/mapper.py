@@ -14,6 +14,8 @@ tables) is reused below to normalize fuel/gearbox/body values.
 
 import re
 import unicodedata
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from app.sources.base import SourceListing
 
@@ -224,6 +226,24 @@ def normalize_air_condition(raw: str | None) -> str | None:
     return _AIR_CONDITION_NORMALIZED.get(raw, raw)
 
 
+# The site prints its own local time with no offset ("2026-08-23 23:00:19").
+_SITE_TIMEZONE = ZoneInfo("Europe/Belgrade")
+
+
+def parse_published_at(raw: str | None) -> datetime | None:
+    """`productData.publishDate` (site-local "YYYY-MM-DD HH:MM:SS") as an aware UTC datetime, or
+    None when it's missing or in some other shape. Not `renewDate`: a seller can renew an ad to
+    bump it up the results, which would make an old car look freshly listed.
+    """
+    if not raw:
+        return None
+    try:
+        local = datetime.strptime(raw, "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+    return local.replace(tzinfo=_SITE_TIMEZONE).astimezone(timezone.utc)
+
+
 def normalize_drive_type(raw: str | None) -> str | None:
     if not raw:
         return None
@@ -332,5 +352,6 @@ def map_product_data(raw: dict, canonical_path: str | None = None) -> SourceList
         interior_material=normalize_interior_material(raw.get("interiorMaterial")),
         air_condition=normalize_air_condition(raw.get("airCondition")),
         drive_type=normalize_drive_type(raw.get("drive")),
+        published_at=parse_published_at(raw.get("publishDate")),
         raw=raw,
     )
