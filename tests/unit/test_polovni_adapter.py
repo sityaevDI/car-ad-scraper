@@ -118,6 +118,9 @@ def test_parse_listing_extracts_full_detail():
     # seats is parsed from the same "N sedišta" display string as the search page (raw
     # productData.seats is "5 sedišta")
     assert listing.seats == "5"
+    # publishDate "2026-08-23 23:00:19" is Belgrade time (CEST) -> 21:00:19 UTC
+    assert listing.published_at is not None
+    assert listing.published_at.isoformat() == "2026-08-23T21:00:19+00:00"
 
 
 def test_parse_search_page_drops_entries_missing_a_required_field():

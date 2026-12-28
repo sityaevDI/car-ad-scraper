@@ -155,6 +155,12 @@ class ListingRepository:
         """
         listing.drive_type = drive_type
 
+    def set_published_at(self, listing: Listing, published_at: datetime | None) -> None:
+        """Same one-time detail-page backfill as set_drive_type — only the detail page carries the
+        ad's publish date.
+        """
+        listing.published_at = published_at
+
     async def mark_missing_as_removed(self, source_id: uuid.UUID, seen_external_ids: set[str]) -> list[Listing]:
         """Mark active listings for a source that were not encountered in the latest crawl as
         removed. Never deletes rows — see docs/adr/17_AGENT_INSTRUCTIONS.md.

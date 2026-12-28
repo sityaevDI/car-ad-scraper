@@ -345,7 +345,24 @@
     "noHistory": "No changes recorded yet.",
     "date": "Date",
     "price": "Price",
-    "title": "Title"
+    "title": "Title",
+    "onSource": "On the site",
+    "wasOnSource": "Was on the site",
+    "onSourceValue_one": "{{count}} day, since {{date}}",
+    "onSourceValue_other": "{{count}} days, since {{date}}",
+    "onSourceValueSeen_one": "{{count}} day, since {{date}} (when carradar first saw it)",
+    "onSourceValueSeen_other": "{{count}} days, since {{date}} (when carradar first saw it)",
+    "estimateHow": {
+      "title": "How the estimate works",
+      "points": [
+        "Similar cars: same make and model, year, fuel, gearbox, body, engine size (to 100 cc) and mileage within the same 20,000 km band.",
+        "Active listings count, plus listings removed in the last 90 days at half weight.",
+        "At least 5 similar cars are needed. Outlying prices are dropped; the estimate is the median and the range is the middle half of prices.",
+        "With fewer than 5, the price comes from a curve for the whole model: age, mileage, fuel and gearbox.",
+        "Comparing the price with the market takes equipment into account, by at most 15%.",
+        "These are asking prices, not sale prices. Confidence depends on how many similar cars there are and how spread out their prices are."
+      ]
+    }
   },
   "auth2": {
     "sendFailed": "Could not send the email",

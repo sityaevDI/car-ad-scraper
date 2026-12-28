@@ -107,7 +107,26 @@ function MarketComparisonSection({
           </p>
         </div>
       )}
+      <EstimateExplainer />
     </div>
+  )
+}
+
+// Static, deliberately short: how the number above is produced (segment of look-alikes first,
+// make/model price curve as the fallback), with the defaults from app/config.py. Shown even while
+// there's no estimate yet, since "why is there no estimate" is the same question.
+function EstimateExplainer() {
+  const { t } = useTranslation()
+  const points = t('listing.estimateHow.points', { returnObjects: true }) as string[]
+  return (
+    <details className="mt-4 text-xs text-slate-500">
+      <summary className="cursor-pointer select-none text-slate-600">{t('listing.estimateHow.title')}</summary>
+      <ul className="mt-2 list-disc space-y-1 pl-4">
+        {points.map((point) => (
+          <li key={point}>{point}</li>
+        ))}
+      </ul>
+    </details>
   )
 }
 
@@ -253,6 +272,13 @@ export function ListingDetailPage() {
               <Field label={t('listing.power')} value={listing.power_hp ? t('listing.hpUnit', { value: listing.power_hp }) : '—'} />
               <Field label={t('listing.seats')} value={listing.seats ?? '—'} />
               <Field label={t('listing.location')} value={listing.location ?? '—'} />
+              <Field
+                label={t(listing.status === 'removed' ? 'listing.wasOnSource' : 'listing.onSource')}
+                value={t(listing.published_at ? 'listing.onSourceValue' : 'listing.onSourceValueSeen', {
+                  count: listing.days_on_source,
+                  date: formatDate(listing.on_source_since),
+                })}
+              />
               <Field label={t('listing.firstSeen')} value={formatDate(listing.first_seen_at)} />
               <Field label={t('listing.lastUpdated')} value={formatDate(listing.last_checked_at)} />
             </dl>
